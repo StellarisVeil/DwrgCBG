@@ -243,6 +243,12 @@ async function save() {
   };
 
   const prev = (await chrome.storage.local.get('pm_config')).pm_config || {};
+  // 覆盖前留一份备份：存储被重建 / 被写成残缺对象时，还能从这里恢复（v0.20.15）
+  if (prev && typeof prev === 'object' && Object.keys(prev).length) {
+    try {
+      await chrome.storage.local.set({ pm_config_backup: { at: Date.now(), cfg: prev } });
+    } catch (e) { /* 备份失败不影响保存 */ }
+  }
 
   if (mode === 'search') {
     cfg.keywords = keywords;
@@ -411,9 +417,22 @@ function fillDefaults() {
   $('webhook').value = '';
 }
 
+let configRestored = false;   // 只自动恢复一次，防止在备份也坏了时来回递归
 async function load() {
   const { pm_config } = await chrome.storage.local.get('pm_config');
   applyModeVisibility();
+  if (!pm_config && !configRestored) {
+    // 配置丢了但有上次保存的备份 → 直接恢复，不让人对着一片空白重填（v0.20.15）
+    const { pm_config_backup: bk } = await chrome.storage.local.get('pm_config_backup');
+    if (bk && bk.cfg && typeof bk.cfg === 'object') {
+      configRestored = true;
+      try {
+        await chrome.storage.local.set({ pm_config: bk.cfg });
+        setStatus('检测到配置丢失，已从 ' + new Date(toNum(bk.at, Date.now())).toLocaleString('zh-CN') + ' 的备份恢复，请核对后点「保存并应用」', true);
+        return load();
+      } catch (e) { /* 恢复失败就按默认值走 */ }
+    }
+  }
   if (!pm_config) { fillDefaults(); applyModeVisibility(); kwSavedSig = JSON.stringify(collectKeywords().keywords); return; }
 
   const c = pm_config;

@@ -56,7 +56,12 @@ function firstSearchUrl(c) {
 }
 
 async function saveEnabled(next) {
-  const { pm_config: c = {} } = await chrome.storage.local.get('pm_config');
+  const { pm_config: c } = await chrome.storage.local.get('pm_config');
+  // 没有配置时不要凭空造一个「只有开关」的对象：旧版这么做会把整份配置替换成
+  // {enabled, runToken}，配置页打开就是一片空白，看起来像被清空了（v0.20.15）
+  if (!c || typeof c !== 'object' || !c.pattern) {
+    throw new Error('还没有保存过配置，请先点「打开配置」把 Webhook / 关键词填好并保存');
+  }
   c.enabled = next;
   if (next) c.runToken = newRunToken();   // 重新启用 → 重新搜一遍
   await chrome.storage.local.set({ pm_config: c });

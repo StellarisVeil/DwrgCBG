@@ -21,13 +21,15 @@ const INSIDE = { timeWindowEnabled: true, windowStart: nowHour, windowEnd: (nowH
 const OUTSIDE = { timeWindowEnabled: true, windowStart: (nowHour + 2) % 24, windowEnd: (nowHour + 3) % 24 };
 const TOMORROW_ONLY = { dayFilterEnabled: true, activeDays: [(new Date().getDay() + 1) % 7] };
 
-function makeEnv({ cfg, broken = true, log = [] }) {
+function makeEnv({ cfg, broken = true, log = [], extra = {} }) {
   const calls = { reload: [], notifications: [], posts: [] };
   const store = {
     pm_config: cfg,
     pm_log: log,
-    pm_stale_notified_at: 0
+    pm_stale_notified_at: 0,
+    ...extra
   };
+  if (cfg === undefined) delete store.pm_config;
   const chrome = {
     storage: {
       local: {
@@ -150,6 +152,21 @@ const base = {
     check('识别为停摆并报警', r.staleWarned === true, JSON.stringify(r));
     check('推了企微', calls.posts.length === 1, String(calls.posts.length));
     check('弹了本地通知', calls.notifications.length === 1, String(calls.notifications.length));
+  }
+
+  // ---- 8. pm_config 丢失但有备份：自动恢复（v0.20.15） ----
+  console.log('\n[8] 配置丢失 + 有备份 → 自动恢复');
+  {
+    const backupCfg = { ...base, ...OUTSIDE, idleKeepaliveEnabled: true, webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=recovered' };
+    const { sandbox, calls, store } = makeEnv({
+      cfg: undefined,
+      broken: true,
+      extra: { pm_config_backup: { at: Date.now() - 86400000, cfg: backupCfg } }
+    });
+    const r = await sandbox.tickKeepAlive();
+    check('已写回 pm_config', !!store.pm_config && store.pm_config.webhook === backupCfg.webhook, JSON.stringify(store.pm_config));
+    check('恢复后继续按配置巡检', calls.reload.length === 1, JSON.stringify(calls.reload));
+    check('不再判定为未启用', r.skipped !== '未启用', JSON.stringify(r));
   }
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);

@@ -27,7 +27,9 @@ const baseCfg = {
 (async () => {
   const browser = await chromium.launch({ executablePath: EDGE, headless: true });
 
-  const openOptions = async (cfg) => {
+  const openOptions = async (input) => {
+    // 允许传整份 seed（含 pm_config_backup 等），也兼容只传 cfg
+    const seed = (input && ('pm_config' in input || 'pm_config_backup' in input)) ? input : { pm_config: input, pm_notified: {}, pm_best: {}, pm_log: [] };
     const ctx = await browser.newContext();
     const p = await ctx.newPage();
     const errs = [];
@@ -55,7 +57,7 @@ const baseCfg = {
         runtime: { sendMessage: async () => ({ ok: true }), openOptionsPage() {}, lastError: undefined },
         alarms: { create() {}, get: async () => null, onAlarm: { addListener() {} } }
       };
-    }, { seed: { pm_config: cfg, pm_notified: {}, pm_best: {}, pm_log: [] } });
+    }, { seed });
     await p.goto(OPTIONS_URL, { waitUntil: 'domcontentloaded' });
     await p.waitForTimeout(600);
     return { ctx, p, errs };
@@ -64,7 +66,7 @@ const baseCfg = {
   // ---- 1. 旧配置（没有该字段）→ 默认勾选 ----
   console.log('\n[1] 旧配置没有 idleKeepaliveEnabled');
   {
-    const { ctx, p, errs } = await openOptions({ ...baseCfg });
+    const { ctx, p, errs } = await openOptions({ pm_config: { ...baseCfg }, pm_notified: {}, pm_best: {}, pm_log: [] });
     const has = await p.locator('#idleKeepaliveEnabled').count();
     const checked = has ? await p.locator('#idleKeepaliveEnabled').isChecked() : null;
     check('勾选框存在', has === 1, String(has));
@@ -101,6 +103,44 @@ const baseCfg = {
     await p.waitForTimeout(500);
     const saved = await p.evaluate(() => window.__readStore().pm_config || {});
     check('保存后为勾选', saved.idleKeepaliveEnabled === true, JSON.stringify(saved.idleKeepaliveEnabled));
+    await ctx.close();
+  }
+
+  // ---- 4. 配置丢了但有备份 → 打开配置页自动恢复（v0.20.15） ----
+  console.log('\n[4] pm_config 丢失 + 有备份 → 自动恢复');
+  {
+    const bakCfg = { ...baseCfg, webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=from-backup',
+      keywords: [{ name: '宿伞-东风遥', target: 400 }, { name: '赤宴', target: 1200 }] };
+    const { ctx, p, errs } = await openOptions({
+      pm_config_backup: { at: Date.now() - 86400000, cfg: bakCfg },
+      pm_notified: {}, pm_best: {}, pm_log: []
+    });
+    const hook = await p.locator('#webhook').inputValue();
+    const kw = await p.locator('#keywords').inputValue();
+    const st = await p.locator('#status').innerText().catch(() => '');
+    const store = await p.evaluate(() => window.__readStore());
+    check('Webhook 已从备份回填', /from-backup/.test(hook), hook);
+    check('关键词已从备份回填', /宿伞-东风遥,400/.test(kw), kw);
+    check('pm_config 已写回库', !!store.pm_config && /from-backup/.test(store.pm_config.webhook || ''), JSON.stringify(store.pm_config && store.pm_config.webhook));
+    check('状态栏提示已恢复', /恢复/.test(st), st);
+    check('无脚本异常', errs.length === 0, errs.join(' | '));
+    await ctx.close();
+  }
+
+  // ---- 5. 保存时留下上一份配置的备份（v0.20.15） ----
+  console.log('\n[5] 保存时自动备份上一份配置');
+  {
+    const { ctx, p, errs } = await openOptions({ ...baseCfg, webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=old-one' });
+    await p.locator('#enabled').uncheck();
+    await p.fill('#webhook', 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=new-one');
+    await p.locator('#save').click();
+    await p.waitForTimeout(500);
+    const bak = await p.evaluate(() => window.__readStore().pm_config_backup || null);
+    const cur = await p.evaluate(() => window.__readStore().pm_config || {});
+    check('备份已写入', !!bak && !!bak.cfg, JSON.stringify(bak && bak.at));
+    check('备份里是旧 Webhook', /key=old-one/.test((bak && bak.cfg && bak.cfg.webhook) || ''), bak && bak.cfg && bak.cfg.webhook);
+    check('当前配置是新 Webhook', /key=new-one/.test(cur.webhook || ''), cur.webhook);
+    check('无脚本异常', errs.length === 0, errs.join(' | '));
     await ctx.close();
   }
 
