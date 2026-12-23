@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs'), path = require('path');
 const EXT = path.resolve(process.env.PM_EXT);
 const CONTENT_SRC = fs.readFileSync(path.join(EXT, 'content.js'), 'utf8');
+const SHARED_SRC = fs.readFileSync(path.join(EXT, 'window-shared.js'), 'utf8');   // content.js 依赖 PMWindow
 const BG_SRC = fs.readFileSync(path.join(EXT, 'background.js'), 'utf8');
 const { createHookServer } = require('./hook-server.cjs');
 
@@ -96,6 +97,7 @@ const PAGES = {
       };
     }, { seed: { pm_config: cfg, pm_notified: {}, pm_best: {}, pm_log: [] } });
 
+    await p.addInitScript({ content: SHARED_SRC });
     await p.addInitScript({ content: CONTENT_SRC });
     const navBefore = navs.length;
     await p.goto(`${origin}/pl?keyword=${encodeURIComponent('赤宴')}`, { waitUntil: 'domcontentloaded' });

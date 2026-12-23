@@ -7,6 +7,7 @@ const { searchPage, listPage } = require('./mock-pages.cjs');
 
 const EXT = path.join(__dirname, '..', 'price-monitor-extension');
 const CONTENT_SRC = fs.readFileSync(path.join(EXT, 'content.js'), 'utf8');
+const SHARED_SRC = fs.readFileSync(path.join(EXT, 'window-shared.js'), 'utf8');   // content.js 依赖 PMWindow
 
 let pass = 0, fail = 0;
 const failures = [];
@@ -91,6 +92,7 @@ async function withPage(browser, site, cfg, storeSeed, fn, opts) {
     ? `/pl?keyword=${encodeURIComponent(cfg.__startKeyword || '')}`
     : '/list';
   await page.goto(`http://127.0.0.1:${site.port}${startPath}`, { waitUntil: 'domcontentloaded' });
+  await page.addScriptTag({ content: SHARED_SRC });
   await page.addScriptTag({ content: CONTENT_SRC });
   await page.waitForTimeout(opts && opts.wait != null ? opts.wait : 400);
 
@@ -207,9 +209,13 @@ async function withPage(browser, site, cfg, storeSeed, fn, opts) {
     check('无异常', errors.length === 0, errors.join('|'));
   });
 
-  // ===== 5. search：价格未创新低不重复提醒 =====
-  console.log('\n[5] 搜索比价：同一关键词价格未创新低 → 不重复提醒');
-  const seed5 = { pm_best: { 'kw:赤宴': 1150 } };
+  // ===== 5. search：同一商品未降价不重复提醒 =====
+  console.log('\n[5] 搜索比价：同一商品未降价 → 不重复提醒');
+  // v0.20.7 起判重按「商品身份（search|item:link:<商品链接>）+ 上次提醒价」，不再看 pm_best
+  const seed5 = {
+    pm_best: { 'kw:赤宴': 1150 },
+    pm_notified: { ['search|item:link:' + origin + '/item/11']: { t: Date.now(), price: 1150 } }
+  };
   await withPage(browser, site, searchCfg, seed5, async ({ read }) => {
     const r = await read();
     check('相同价格不再提醒', r.sent.length === 0, String(r.sent.length));

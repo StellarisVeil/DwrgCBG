@@ -624,6 +624,15 @@
     if (/登录/.test(title) && !document.querySelector('.product-item')) {
       return { hit: true, reason: '页面被替换为登录页（登录态可能已失效）', hasWidget: false };
     }
+    // 登录墙：有登录表单/密码框、又没有商品卡片 → 登录态失效
+    // （藏宝阁不少登录页标题不带「登录」二字，只靠标题会漏；这条补上）
+    let hasLoginForm = false;
+    try {
+      hasLoginForm = !!document.querySelector('input[type="password"],[class*="login-form"],[id*="loginForm"],form[action*="login" i]');
+    } catch (e) { hasLoginForm = false; }
+    if (hasLoginForm && !document.querySelector('.product-item')) {
+      return { hit: true, reason: '页面要求登录（登录态可能已失效）', hasWidget: false };
+    }
 
     // 命中正常业务文案则不算风控
     const benignHit = BENIGN.some(re => re.test(hay));
@@ -640,10 +649,17 @@
   }
 
   // 进入风控暂停：停掉定时器 + 记录 + 上报
-  let challengeReported = false;
+  // 旧版 challengeReported 是「内容脚本实例级一次性闩锁」：报过一次之后，只要页面没有整页重载
+  // （手动过完验证后监控自动恢复、或改关键词触发的恢复），再次被要求验证就完全静默——
+  // 既不暂停、也不写记录、更不发消息。现在暂停本身每次都执行，只有「是否再发一条消息」按下面
+  // 的键做短时去重，所以重复验证一样会收到消息。
+  const CHALLENGE_DEDUPE_MS = 10 * 60 * 1000;
+  function challengeSig(info) {
+    return String((info && info.reason) || '') + '|' + location.href;
+  }
   async function enterRateLimitPause(info) {
-    if (challengeReported) return;
-    challengeReported = true;
+    const sig = challengeSig(info);
+    const now = Date.now();
     stop();   // 立即停止所有跳转/扫描
 
     addLog({
@@ -666,6 +682,26 @@
         }
       });
     } catch (e) { /* ignore */ }
+
+    // 跨页面实例去重：页面被保活重载后，同一个验证页会再走一遍这里。
+    // 规则：同一「启用令牌」+ 同一页面 + 同一原因，10 分钟内只提醒一次，避免重载循环刷屏；
+    //      用户手动重新启用（runToken 变了）后立刻重新武装——他刚过完验证又被要求验证，
+    //      这时一定再发一条消息，而不是被上一次的去重挡掉。
+    let shouldNotify = true;
+    try {
+      const got = await chrome.storage.local.get('pm_challenge_alert');
+      const prev = got.pm_challenge_alert;
+      const token = String(cfg.runToken || '');
+      if (prev && prev.sig === sig && prev.token === token
+        && now - toNum(prev.at, 0) < CHALLENGE_DEDUPE_MS) {
+        shouldNotify = false;
+      } else {
+        await chrome.storage.local.set({
+          pm_challenge_alert: { sig, at: now, token, reason: (info && info.reason) || '', url: location.href }
+        });
+      }
+    } catch (e) { /* 去重失败不影响提醒 */ }
+    if (!shouldNotify) return;
 
     sendMessage({
       type: 'PM_CHALLENGE',
@@ -726,6 +762,9 @@
   async function runSearchCycle() {
     const kws = (Array.isArray(cfg.keywords) ? cfg.keywords : []).filter(k => kwName(k));
     if (!kws.length) { warnOnce('search-kws', '关键词清单为空'); return stop(); }
+
+    // 不在搜索页时也可能被整页跳到登录页/验证页：先判一次再决定要不要继续跳转
+    if (await pauseIfChallenged('')) return;
 
     const curName = getKeywordParam();
     const onSearchPage = !!curName;
@@ -930,9 +969,24 @@
     stopped = true;
     if (timer) { clearTimeout(timer); timer = null; }
   }
+  // 每次调度前先看一眼是否被要求验证 / 登录态失效。
+  // 登录页、滑块页往往不在搜索结果页上（?show_login=1、验证页），旧版只在“已经停在搜索页”时
+  // 才检测，于是会一直跳去搜索、又被弹回验证页，来回循环却一条消息都不发——正是“重复验证没消息”。
+  async function pauseIfChallenged(keyword) {
+    const chal = detectChallenge();
+    if (!chal.hit) return false;
+    await enterRateLimitPause({ ...chal, keyword: keyword || '' });
+    return true;
+  }
+
   function tick() {
     if (stopped) return;
     if (!inWindow()) { schedule(tick, nextDelay()); return; } // 时段外静默等待
+    pauseIfChallenged('')
+      .then((paused) => { if (!paused && !stopped) tickBody(); })
+      .catch(() => { if (!stopped) tickBody(); });
+  }
+  function tickBody() {
     if (cfg.mode === 'search') { runSearchCycle().catch(e => warnOnce('search-err', e)); return; }
     // bundle 模式
     const run = async () => {
@@ -995,7 +1049,10 @@
           const hasKw = (Array.isArray(next.keywords) ? next.keywords : []).some(k => kwName(k));
           if (stopped && next.mode === 'search' && hasKw) {
             chrome.storage.local.get('pm_paused_reason').then(g => {
-              if (!g || !g.pm_paused_reason) { stopped = false; tick(); }
+              if (!g || !g.pm_paused_reason) {
+                stopped = false;
+                tick();
+              }
             }).catch(() => { /* ignore */ });
           }
           return;
