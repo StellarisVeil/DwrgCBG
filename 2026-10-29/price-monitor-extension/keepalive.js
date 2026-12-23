@@ -103,18 +103,27 @@ async function tickKeepAlive() {
 
   if (!cfg || !cfg.enabled) return { skipped: '未启用' };
 
-  // ---- 0) 时段判断：只决定“要不要报警”，不影响保活 ----
+  // ---- 0) 时段判断：决定“要不要保活 / 要不要报警” ----
   const nowMs = Date.now();
   // 周几筛选：未勾选的日子静默等待，停摆属正常，不报警
   const offDay = PMWindow.inActiveDay ? !PMWindow.inActiveDay(cfg, nowMs) : false;
   const inWindow = PMWindow.inWorkWindow(cfg, nowMs);
+
+  // ---- 0.5) 闲时保活开关（v0.20.14）----
+  // 闲时 = 监控时段外 或 不监测日。勾选「闲时保活」才在闲时继续巡检、重载白屏页；
+  // 不勾选则闲时完全不动作（夜里不碰藏宝阁，少发无谓请求）。
+  // 旧配置没有这个字段时按“勾选”处理，行为与 v0.20.13 一致。
+  const idle = offDay || !inWindow;
+  if (idle && cfg.idleKeepaliveEnabled === false) {
+    return { skipped: 'idle', detail: '当前是闲时（时段外/不监测日）且未勾选「闲时保活」，本轮不巡检' };
+  }
 
   // ---- 1) 找监控中的标签页 ----
   const tabs = await chrome.tabs.query({});
   const targets = (tabs || []).filter(t => t && t.url && matchPattern(cfg.pattern, t.url));
 
   // ---- 2) 检查页面是否白屏，必要时重新加载 ----
-  // 时段外同样执行：夜间页面被冻结/回收成白屏后不恢复，进入时段监控就是死的。
+  // 闲时勾了保活也执行：夜间页面被冻结/回收成白屏后不恢复，进入时段监控就是死的。
   let recovered = 0;
   for (const t of targets) {
     const st = await pageLooksBroken(t.id);

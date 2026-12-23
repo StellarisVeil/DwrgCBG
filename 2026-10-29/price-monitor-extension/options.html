@@ -82,6 +82,11 @@
   <div class="hint">与「时段控制」相互独立：只勾日子不勾「周几筛选」时，每天照常扫描；两个都勾则同时满足（日子对且在时段内）才扫描。一个日子都没勾 → 全周不扫描。</div>
 </div>
 
+<div class="row"><label>闲时保活（时段外 / 不监测日照样每 5 分钟巡检，白屏自动重载；不勾选则闲时完全不动作）</label><input type="checkbox" id="idleKeepaliveEnabled" checked></div>
+<div class="row">
+  <div class="hint">「闲时」= 监控时段外 或 未勾选的周几。勾选：闲时也会巡检并重载白屏页，进时段立刻能跑；不勾选：闲时彻底不碰页面，少发请求、少触发风控，但进时段后若页面已被回收成白屏，要等下一次巡检才发现。</div>
+</div>
+
 <div class="row"><label>停摆消息发送（勾选后监控停摆才推送企微/弹本地通知，不勾选则一律不发）</label><input type="checkbox" id="stallAlertEnabled"></div>
 
 <div class="row">

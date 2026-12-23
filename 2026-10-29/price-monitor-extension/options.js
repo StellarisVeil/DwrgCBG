@@ -227,6 +227,7 @@ async function save() {
     dayFilterEnabled: dayEnabled,
     activeDays,
     stallAlertEnabled: $('stallAlertEnabled').checked,
+    idleKeepaliveEnabled: $('idleKeepaliveEnabled').checked,
     itemSelector: $('itemSelector').value.trim() || DEFAULT_ITEM_SELECTOR,
     linkSelector: $('linkSelector').value.trim(),
     webhook,
@@ -393,6 +394,7 @@ function fillDefaults() {
   $('dayFilterEnabled').checked = false;
   document.querySelectorAll('.active-day').forEach(c => { c.checked = true; });
   $('stallAlertEnabled').checked = false;
+  $('idleKeepaliveEnabled').checked = true;
   $('itemSelector').value = DEFAULT_ITEM_SELECTOR;
   $('linkSelector').value = '';
   $('skinNameSelector').value = '.card-item .name-wrap .name';
@@ -433,6 +435,8 @@ async function load() {
     });
   }
   $('stallAlertEnabled').checked = !!c.stallAlertEnabled;
+  // 未存过该字段（v0.20.13 及更早）→ 按勾选处理，保持原有“闲时也保活”的行为
+  $('idleKeepaliveEnabled').checked = c.idleKeepaliveEnabled !== false;
   $('itemSelector').value = c.itemSelector || DEFAULT_ITEM_SELECTOR;
   $('linkSelector').value = c.linkSelector || '';
   $('skinNameSelector').value = c.skinNameSelector || '.card-item .name-wrap .name';
