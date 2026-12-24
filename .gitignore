@@ -3,3 +3,4 @@ node_modules/
 .box-agent-scratch/
 .trae-html-share-packages/
 .workbuddy/
+recover-config.json

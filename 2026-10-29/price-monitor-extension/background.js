@@ -302,6 +302,25 @@ async function sendTest() {
   return r.ok ? { ok: true } : { ok: false, error: r.error };
 }
 
+// 配置播种：pm_config 缺失或残缺时，若扩展目录里放了 recover-config.json（本地临时中转文件，
+// 不入仓库、用完即删），就把它导入成正式配置。用途：存储被重建后再也不用对着空白页重填。
+async function importRecoverConfig() {
+  try {
+    const { pm_config: cfg } = await chrome.storage.local.get('pm_config');
+    if (cfg && cfg.pattern) return;                       // 已有完整配置，不覆盖
+    const res = await fetch(chrome.runtime.getURL('recover-config.json'), { cache: 'no-store' });
+    if (!res.ok) return;
+    const seed = await res.json();
+    if (!seed || !seed.pattern) return;
+    await chrome.storage.local.set({ pm_config: seed });
+    // 备份仍然不含敏感值（v0.20.16 口径）
+    const { webhook: _sensitive, ...safe } = seed;
+    await chrome.storage.local.set({ pm_config_backup: { at: Date.now(), cfg: safe } });
+    console.info('[价格监控] 已从 recover-config.json 导入配置');
+  } catch (e) { /* 没有这个文件就跳过 */ }
+}
+importRecoverConfig();
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return;
   const run = async () => {
