@@ -307,16 +307,21 @@ async function sendTest() {
 async function importRecoverConfig() {
   try {
     const { pm_config: cfg } = await chrome.storage.local.get('pm_config');
-    if (cfg && cfg.pattern) return;                       // 已有完整配置，不覆盖
     const res = await fetch(chrome.runtime.getURL('recover-config.json'), { cache: 'no-store' });
     if (!res.ok) return;
     const seed = await res.json();
-    if (!seed || !seed.pattern) return;
-    await chrome.storage.local.set({ pm_config: seed });
+    if (!seed) return;
+    // __patch: true → 只把种子里的字段合并进现有配置（用于远程改某一两项），不要求配置残缺
+    const isPatch = seed.__patch === true;
+    if (!isPatch && cfg && cfg.pattern) return;              // 已有完整配置，不覆盖
+    if (!isPatch && !seed.pattern) return;
+    const next = isPatch ? { ...(cfg || {}), ...seed } : { ...seed };
+    delete next.__patch;
+    await chrome.storage.local.set({ pm_config: next });
     // 备份仍然不含敏感值（v0.20.16 口径）
-    const { webhook: _sensitive, ...safe } = seed;
+    const { webhook: _sensitive, ...safe } = next;
     await chrome.storage.local.set({ pm_config_backup: { at: Date.now(), cfg: safe } });
-    console.info('[价格监控] 已从 recover-config.json 导入配置');
+    console.info('[价格监控] 已从 recover-config.json ' + (isPatch ? '合并' : '导入') + '配置');
   } catch (e) { /* 没有这个文件就跳过 */ }
 }
 importRecoverConfig();
