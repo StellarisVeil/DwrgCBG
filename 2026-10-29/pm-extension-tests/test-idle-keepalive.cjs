@@ -146,7 +146,9 @@ const base = {
     const { sandbox, calls } = makeEnv({
       cfg: { ...base, idleKeepaliveEnabled: false },   // 未启用时段 = 全天都在时段内
       broken: false,
-      log: [{ ts: Date.now() - 4 * 3600 * 1000 }]
+      log: [{ ts: Date.now() - 4 * 3600 * 1000 }],
+      // v0.20.19 起「页面刚出现」会重新计时，这里标记页面一直在，测的是真停摆报警
+      extra: { pm_tab_seen_at: Date.now() - 60 * 1000 }
     });
     const r = await sandbox.tickKeepAlive();
     check('识别为停摆并报警', r.staleWarned === true, JSON.stringify(r));

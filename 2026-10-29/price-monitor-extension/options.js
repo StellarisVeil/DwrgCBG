@@ -220,6 +220,9 @@ async function save() {
     mode,
     baseInterval: Math.round(baseInterval),
     jitter: Math.round(jitter),
+    // 轮内跳转间隔：以前只读不写，改了保存也不生效，重启后回落到 20/45（v0.20.19 修）
+    hopMinSec: Math.round(hopMinSec),
+    hopMaxSec: Math.round(hopMaxSec),
     reload: $('reload').checked,
     timeWindowEnabled: twEnabled,
     windowStart: Math.round(windowStart),

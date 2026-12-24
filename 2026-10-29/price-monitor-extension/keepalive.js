@@ -97,9 +97,16 @@ function toNum(v, dflt) {
   return isFinite(n) ? n : dflt;
 }
 
+// 停摆/页面丢失这类同一状态的重复提醒间隔（v0.20.19：原来 30 分钟，真停摆一天能响十几次）
+const STALE_ALERT_GAP_MS = 2 * 60 * 60 * 1000;
+// 超过这么久没在巡检里见到监控页 → 当作“页面刚重新打开”，停摆计时重来
+const TAB_GAP_FRESH_MS = 15 * 60 * 1000;
+
 async function tickKeepAlive() {
-  let { pm_config: cfg, pm_log: log = [], pm_stale_notified_at: lastWarn, pm_config_backup: backup } =
-    await chrome.storage.local.get(['pm_config', 'pm_log', 'pm_stale_notified_at', 'pm_config_backup']);
+  let { pm_config: cfg, pm_log: log = [], pm_stale_notified_at: lastWarn, pm_config_backup: backup,
+        pm_paused_reason: paused, pm_tab_seen_at: tabSeenAt, pm_tab_fresh_from: tabFreshFrom } =
+    await chrome.storage.local.get(['pm_config', 'pm_log', 'pm_stale_notified_at', 'pm_config_backup',
+      'pm_paused_reason', 'pm_tab_seen_at', 'pm_tab_fresh_from']);
 
   // 配置丢了但有上次保存的备份 → 自动恢复（v0.20.15）。
   // 背景：v0.20.13 之前遇到过 pm_config 被存储重建丢掉、监控静默死了一个月没人发现。
@@ -176,14 +183,44 @@ async function tickKeepAlive() {
     : PMWindow.windowStartMs(cfg, nowMs);
   const into = runStart == null ? Infinity : (nowMs - runStart) / 60000;
   const GRACE_MIN = 15;
-  const inGrace = runStart != null && into >= 0 && into < GRACE_MIN;
+
+  // ---- 2.6) 风控/登录导致暂停：这是“按设计停住”，不是停摆（v0.20.19）----
+  // 以前完全不看 pm_paused_reason：页面被验证页挡住后 pm_log 自然不再增长，
+  // 于是每隔一阵就再推一条“已超过 N 分钟没有新的查询记录”，把风控消息重复一遍，文案还误导人去点“监控当前页面”。
+  if (paused) {
+    return {
+      checked: targets.length, recovered, skipped: 'paused',
+      detail: '监控因风控/登录暂停中（不是停摆）：'
+        + (paused.detail || paused.reason || paused.kind || '')
+    };
+  }
+
+  // ---- 2.7) 页面刚出现（此前没有 / 断档很久）→ 重新计时（v0.20.19）----
+  // 以前只看“最后一条日志多久前”，所以白天关着页面、下午才打开时，
+  // 第一轮巡检就会把“页面关着的那几个小时”算成停摆，一打开就误报。
+  let freshFrom = toNum(tabFreshFrom, 0);
+  if (targets.length) {
+    const seenAt = toNum(tabSeenAt, 0);
+    if (!seenAt || nowMs - seenAt > TAB_GAP_FRESH_MS) {
+      freshFrom = nowMs;
+      try { await chrome.storage.local.set({ pm_tab_fresh_from: freshFrom, pm_tab_seen_at: nowMs }); } catch (e) { /* ignore */ }
+    } else {
+      try { await chrome.storage.local.set({ pm_tab_seen_at: nowMs }); } catch (e) { /* ignore */ }
+    }
+  } else {
+    freshFrom = 0;
+    try { await chrome.storage.local.set({ pm_tab_seen_at: 0, pm_tab_fresh_from: 0 }); } catch (e) { /* ignore */ }
+  }
+  const freshGrace = !!freshFrom && (nowMs - freshFrom) < GRACE_MIN * 60000;
+
+  const inGrace = (runStart != null && into >= 0 && into < GRACE_MIN) || freshGrace;
 
   if (!targets.length) {
     const detail = '监控页面已被关闭（找不到匹配的标签页）';
     // 刚进入时段给宽限（刚开机还没打开页面）；整个时段都没动静且标签页也没了，就是要报警的真异常
     if (inGrace) return { action: 'no-tab-grace', detail, into: Math.round(into) };
-    // 30 分钟内不重复报警
-    if (!lastWarn || Date.now() - lastWarn > 30 * 60 * 1000) await notifyStale(detail);
+    // 同一状态不反复刷屏（v0.20.19：30 分钟 → 2 小时，一次真停摆不再一天响十几遍）
+    if (!lastWarn || Date.now() - lastWarn > STALE_ALERT_GAP_MS) await notifyStale(detail);
     return { action: 'no-tab', detail };
   }
 
@@ -191,9 +228,9 @@ async function tickKeepAlive() {
   const newest = Array.isArray(log) && log.length
     ? Math.max(...log.map(x => Number(x && x.ts) || 0))
     : 0;
-  // 不监测日/时段外的静默不计入停摆：观测起点 = max(最后查询时间, 本段监控起点)。
-  // 否则不监测日结束后的第一秒就会把整段静默当成停摆立刻补发。
-  const observedFrom = Math.max(newest, runStart || 0);
+  // 不监测日/时段外的静默不计入停摆：观测起点 = max(最后查询时间, 本段监控起点, 页面重新出现的时间)。
+  // 否则不监测日结束后的第一秒、或页面刚重新打开的那一刻，就会把整段静默当成停摆立刻补发。
+  const observedFrom = Math.max(newest, runStart || 0, freshFrom || 0);
   const ageMin = observedFrom ? (nowMs - observedFrom) / 60000 : Infinity;
 
   let staleWarned = false;
@@ -213,7 +250,7 @@ async function tickKeepAlive() {
   })();
 
   if (ageMin > staleLimitMin) {
-    if (!lastWarn || Date.now() - lastWarn > 30 * 60 * 1000) {
+    if (!lastWarn || Date.now() - lastWarn > STALE_ALERT_GAP_MS) {
       staleWarned = await notifyStale(
         `已超过 ${staleLimitMin} 分钟没有新的查询记录（当前在监控时段内）`
         + (recovered ? `；已自动重载页面 ${recovered} 个` : '')
