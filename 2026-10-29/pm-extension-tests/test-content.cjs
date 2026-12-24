@@ -228,6 +228,54 @@ async function withPage(browser, site, cfg, storeSeed, fn, opts) {
     check('新低价 1099', h && h.price === 1099, h && String(h.price));
   });
 
+  // ===== 5b. 无链接卡片 + 收藏数变化：不能反复提醒（v0.20.20） =====
+  // 真实藏宝阁列表卡没有 <a href>，身份只能退化到卡片文本；旧版把「18人收藏」也算进身份，
+  // 收藏数一变就当成新商品，同一个号同一价格被反复推送。
+  console.log('\n[5b] 无链接卡片：收藏数变化不算新商品');
+  const kwNoLink = '宿伞-东风遥';
+  SCENARIO.search[kwNoLink] = [{ title: '东风遥的号', price: '¥400', href: null, collect: '18人收藏', skins: ['东风遥'] }];
+  const noLinkCfg = { ...searchCfg, keywords: [{ name: kwNoLink, target: 500 }], __startKeyword: kwNoLink };
+  const firstRun = { sent: [], store: {} };
+  await withPage(browser, site, noLinkCfg, {}, async ({ read }) => {
+    const r = await read();
+    firstRun.sent = r.sent; firstRun.store = r.store;
+  });
+  check('首轮命中 1 条', firstRun.sent.length === 1, String(firstRun.sent.length));
+  const notifiedKeys = Object.keys(firstRun.store.pm_notified || {});
+  check('身份键不含收藏数', notifiedKeys.length === 1 && !/人收藏/.test(notifiedKeys[0]), notifiedKeys[0]);
+  check('去重记录带了基准价 400', !!(firstRun.store.pm_notified || {})[notifiedKeys[0]]
+    && firstRun.store.pm_notified[notifiedKeys[0]].price === 400, JSON.stringify(firstRun.store.pm_notified));
+
+  SCENARIO.search[kwNoLink] = [{ title: '东风遥的号', price: '¥400', href: null, collect: '19人收藏', skins: ['东风遥'] }];
+  await withPage(browser, site, noLinkCfg, { pm_notified: firstRun.store.pm_notified }, async ({ read }) => {
+    const r = await read();
+    check('收藏数 18→19 后不再提醒', r.sent.length === 0, String(r.sent.length));
+  });
+
+  SCENARIO.search[kwNoLink] = [{ title: '东风遥的号', price: '¥360', href: null, collect: '23人收藏', skins: ['东风遥'] }];
+  await withPage(browser, site, noLinkCfg, { pm_notified: firstRun.store.pm_notified }, async ({ read }) => {
+    const r = await read();
+    check('真降价 400→360 仍然提醒', r.sent.length === 1, String(r.sent.length));
+  });
+
+  // 两个不同的号、同价：不能被合并成一条（收藏数去掉后标题仍不同）
+  SCENARIO.search[kwNoLink] = [
+    { title: '东风遥的号', price: '¥400', href: null, collect: '5人收藏', skins: ['东风遥'] },
+    { title: '另一个东风遥', price: '¥400', href: null, collect: '9人收藏', skins: ['东风遥'] }
+  ];
+  await withPage(browser, site, noLinkCfg, {}, async ({ read }) => {
+    const r = await read();
+    const hits = (r.sent[0] && r.sent[0].hits) || [];
+    check('两个不同的号各提醒一次', hits.length === 2, String(hits.length));
+  });
+
+  // 卡片上带 data-goods-id 时优先用稳定 id（不依赖链接/文本）
+  SCENARIO.search[kwNoLink] = [{ title: '东风遥的号', price: '¥400', href: null, collect: '10人收藏', goodsId: '20261224-ABC', skins: ['东风遥'] }];
+  const idRun = { store: {} };
+  await withPage(browser, site, noLinkCfg, {}, async ({ read }) => { idRun.store = (await read()).store; });
+  const idKeys = Object.keys(idRun.store.pm_notified || {});
+  check('优先使用 data-goods-id 作为身份', idKeys.length === 1 && idKeys[0].includes('id:data-goods-id:20261224-ABC'), idKeys[0]);
+
   // ===== 6. search：关键词含 % 和空格不崩溃（旧版 decodeURIComponent 会抛 URIError） =====
   console.log('\n[6] 搜索比价：关键词含 % / 空格 / 中文不崩溃');
   const weird = '100%纯血 赤宴';

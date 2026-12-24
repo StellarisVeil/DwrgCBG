@@ -491,14 +491,45 @@
     return parseNum(el.textContent);
   }
 
-  // 搜索结果里的“商品身份”：链接优先（同一商品刷新/换页都不变）；
-  // 链接拿不到时退化为「标题 + 卡片文本」，并剔除价格文本，避免价格变化改变身份。
+  // 搜索结果里的“商品身份”：稳定 id > 链接 > 「标题 + 卡片文本」。
+  // 真实藏宝阁列表卡是 JS 跳转，卡片里常常没有 <a href>（实测 12/24 所有命中 link 全为 null），
+  // 于是整套身份都退化到文本：而卡片文本里带「18人收藏」这种会变的计数，
+  // 收藏数一变键就变，同一个号同一价格会被当成新商品反复推送（v0.20.20 修）。
+  const ID_ATTRS = ['data-goods-id', 'data-goodsno', 'data-order-id', 'data-oid', 'data-equip-id', 'data-id'];
+  function stableCardId(card) {
+    const pick = (el) => {
+      if (!el || !el.getAttribute) return null;
+      for (const a of ID_ATTRS) {
+        const v = el.getAttribute(a);
+        if (v && String(v).trim()) return a + ':' + String(v).trim();
+      }
+      return null;
+    };
+    const own = pick(card);
+    if (own) return own;
+    for (const a of ID_ATTRS) {
+      const el = card.querySelector && card.querySelector('[' + a + ']');
+      const v = pick(el);
+      if (v) return v;
+    }
+    return null;
+  }
+  // 文本兜底前先剔掉会随时间/热度变化的片段，否则身份不稳定
+  function stripVolatile(text) {
+    return norm(String(text || '')
+      .replace(/[\d,]+\s*人?\s*(收藏|想要|浏览|关注)/g, ' ')      // 18人收藏 / 44人想要 / 5次浏览
+      .replace(/(收藏|浏览|关注|想要)\s*[\d,]+/g, ' ')
+      .replace(/[\d,]+\s*(天|小时|分钟)\s*(前|后)/g, ' ')
+      .replace(/剩\s*[\d,]*\s*\S{0,2}(天|小时|分钟)/g, ' '));
+  }
   function cardIdentity(card) {
+    const sid = stableCardId(card);
+    if (sid) return 'id:' + sid;
     const link = extractLink(card);
     if (link) return 'link:' + link;
     const titleEl = qs(card, cfg.titleSelector || '.main-title');
-    const title = norm(titleEl ? titleEl.textContent : '');
-    let text = norm(card.textContent);
+    const title = stripVolatile(titleEl ? titleEl.textContent : '');
+    let text = stripVolatile(card.textContent);
     const priceEl = qs(card, cfg.searchPriceSelector || '.row-hd .price') || qs(card, '.price');
     const priceTxt = priceEl ? norm(priceEl.textContent) : '';
     if (priceTxt) text = norm(text.split(priceTxt).join(' '));
@@ -850,6 +881,7 @@
               if (isEventHit) eventAttached = true;
               keys.push(key);
               hits.push({
+                key,                       // commitAndNotify 靠它把「上次提醒价」写进去，漏了就等于没基准
                 kind: 'search',
                 keyword: shownName,
                 price: p,
