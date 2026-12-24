@@ -1,1 +1,5 @@
 node_modules/
+# agent / 分享工具临时目录
+.box-agent-scratch/
+.trae-html-share-packages/
+.workbuddy/
