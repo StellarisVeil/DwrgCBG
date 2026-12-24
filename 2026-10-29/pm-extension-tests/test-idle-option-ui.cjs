@@ -106,29 +106,32 @@ const baseCfg = {
     await ctx.close();
   }
 
-  // ---- 4. 配置丢了但有备份 → 打开配置页自动恢复（v0.20.15） ----
-  console.log('\n[4] pm_config 丢失 + 有备份 → 自动恢复');
+  // ---- 4. 配置丢了但有备份 → 打开配置页自动恢复（v0.20.15 / 备份不含 Webhook） ----
+  console.log('\n[4] pm_config 丢失 + 有备份 → 自动恢复（Webhook 不在备份里）');
   {
-    const bakCfg = { ...baseCfg, webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=from-backup',
+    const bakCfg = { ...baseCfg, enabled: true,
       keywords: [{ name: '宿伞-东风遥', target: 400 }, { name: '赤宴', target: 1200 }] };
+    delete bakCfg.webhook;   // 备份不含敏感值
     const { ctx, p, errs } = await openOptions({
       pm_config_backup: { at: Date.now() - 86400000, cfg: bakCfg },
       pm_notified: {}, pm_best: {}, pm_log: []
     });
     const hook = await p.locator('#webhook').inputValue();
     const kw = await p.locator('#keywords').inputValue();
+    const enabledChecked = await p.locator('#enabled').isChecked();
     const st = await p.locator('#status').innerText().catch(() => '');
     const store = await p.evaluate(() => window.__readStore());
-    check('Webhook 已从备份回填', /from-backup/.test(hook), hook);
     check('关键词已从备份回填', /宿伞-东风遥,400/.test(kw), kw);
-    check('pm_config 已写回库', !!store.pm_config && /from-backup/.test(store.pm_config.webhook || ''), JSON.stringify(store.pm_config && store.pm_config.webhook));
-    check('状态栏提示已恢复', /恢复/.test(st), st);
+    check('Webhook 保持空白（备份没有它）', hook === '', hook);
+    check('缺 Webhook 时不自动启用', enabledChecked === false, String(enabledChecked));
+    check('pm_config 已写回库', !!store.pm_config && Array.isArray(store.pm_config.keywords), JSON.stringify(store.pm_config && store.pm_config.enabled));
+    check('状态栏提示要补 Webhook', /Webhook/.test(st) && /恢复/.test(st), st);
     check('无脚本异常', errs.length === 0, errs.join(' | '));
     await ctx.close();
   }
 
-  // ---- 5. 保存时留下上一份配置的备份（v0.20.15） ----
-  console.log('\n[5] 保存时自动备份上一份配置');
+  // ---- 5. 保存时留下上一份配置的备份，且不含 Webhook（v0.20.16） ----
+  console.log('\n[5] 保存时自动备份上一份配置（不含敏感值）');
   {
     const { ctx, p, errs } = await openOptions({ ...baseCfg, webhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=old-one' });
     await p.locator('#enabled').uncheck();
@@ -138,7 +141,8 @@ const baseCfg = {
     const bak = await p.evaluate(() => window.__readStore().pm_config_backup || null);
     const cur = await p.evaluate(() => window.__readStore().pm_config || {});
     check('备份已写入', !!bak && !!bak.cfg, JSON.stringify(bak && bak.at));
-    check('备份里是旧 Webhook', /key=old-one/.test((bak && bak.cfg && bak.cfg.webhook) || ''), bak && bak.cfg && bak.cfg.webhook);
+    check('备份里没有 Webhook', !!bak && !!bak.cfg && !('webhook' in bak.cfg), JSON.stringify(bak && bak.cfg && Object.keys(bak.cfg).slice(0, 6)));
+    check('备份里保留了关键词', !!bak && !!bak.cfg && Array.isArray(bak.cfg.keywords) && bak.cfg.keywords.length > 0, JSON.stringify(bak && bak.cfg && bak.cfg.keywords));
     check('当前配置是新 Webhook', /key=new-one/.test(cur.webhook || ''), cur.webhook);
     check('无脚本异常', errs.length === 0, errs.join(' | '));
     await ctx.close();

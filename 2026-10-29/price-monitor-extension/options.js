@@ -244,9 +244,11 @@ async function save() {
 
   const prev = (await chrome.storage.local.get('pm_config')).pm_config || {};
   // 覆盖前留一份备份：存储被重建 / 被写成残缺对象时，还能从这里恢复（v0.20.15）
+  // 备份里不放 webhook —— 敏感的机器人密钥只保留在 pm_config 一处（v0.20.16）
   if (prev && typeof prev === 'object' && Object.keys(prev).length) {
     try {
-      await chrome.storage.local.set({ pm_config_backup: { at: Date.now(), cfg: prev } });
+      const { webhook: _sensitive, ...safePrev } = prev;
+      await chrome.storage.local.set({ pm_config_backup: { at: Date.now(), cfg: safePrev } });
     } catch (e) { /* 备份失败不影响保存 */ }
   }
 
@@ -427,8 +429,14 @@ async function load() {
     if (bk && bk.cfg && typeof bk.cfg === 'object') {
       configRestored = true;
       try {
-        await chrome.storage.local.set({ pm_config: bk.cfg });
-        setStatus('检测到配置丢失，已从 ' + new Date(toNum(bk.at, Date.now())).toLocaleString('zh-CN') + ' 的备份恢复，请核对后点「保存并应用」', true);
+        // 备份不含 Webhook（敏感值不另存），恢复后没密钥就先别启用，免得看着在跑其实推不出去
+        const restored = { ...bk.cfg };
+        const noHook = !restored.webhook;
+        if (noHook) restored.enabled = false;
+        await chrome.storage.local.set({ pm_config: restored });
+        setStatus(noHook
+          ? '检测到配置丢失，已从 ' + new Date(toNum(bk.at, Date.now())).toLocaleString('zh-CN') + ' 的备份恢复关键词与设置；Webhook 不在备份里，请重新粘贴后再勾选启用'
+          : '检测到配置丢失，已从 ' + new Date(toNum(bk.at, Date.now())).toLocaleString('zh-CN') + ' 的备份恢复，请核对后点「保存并应用」', true);
         return load();
       } catch (e) { /* 恢复失败就按默认值走 */ }
     }

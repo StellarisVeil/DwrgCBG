@@ -169,6 +169,25 @@ const base = {
     check('不再判定为未启用', r.skipped !== '未启用', JSON.stringify(r));
   }
 
+  // ---- 9. 备份里没有 Webhook：恢复后停用 + 弹通知（v0.20.16） ----
+  console.log('\n[9] 备份不含 Webhook → 恢复后暂停并提醒');
+  {
+    const bakCfg = { ...base, ...OUTSIDE, idleKeepaliveEnabled: true, enabled: true };
+    delete bakCfg.webhook;
+    const { sandbox, calls, store } = makeEnv({
+      cfg: undefined,
+      broken: true,
+      extra: { pm_config_backup: { at: Date.now() - 86400000, cfg: bakCfg } }
+    });
+    const r = await sandbox.tickKeepAlive();
+    check('已写回 pm_config', !!store.pm_config, JSON.stringify(store.pm_config && store.pm_config.enabled));
+    check('关键词保住了', !!store.pm_config && Array.isArray(store.pm_config.keywords), JSON.stringify(store.pm_config && store.pm_config.keywords));
+    check('缺 Webhook 时自动停用', !!store.pm_config && store.pm_config.enabled === false, JSON.stringify(store.pm_config && store.pm_config.enabled));
+    check('弹了「请重新填 Webhook」通知', calls.notifications.length === 1, String(calls.notifications.length));
+    check('不再重载页面（已停用）', calls.reload.length === 0, JSON.stringify(calls.reload));
+    check('返回未启用', r.skipped === '未启用', JSON.stringify(r));
+  }
+
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
   if (fail) { failures.forEach(f => console.log('  FAIL: ' + f)); process.exit(1); }
 })().catch(e => { console.error('异常:', e); process.exit(2); });

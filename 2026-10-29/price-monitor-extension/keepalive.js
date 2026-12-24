@@ -103,12 +103,25 @@ async function tickKeepAlive() {
 
   // 配置丢了但有上次保存的备份 → 自动恢复（v0.20.15）。
   // 背景：v0.20.13 之前遇到过 pm_config 被存储重建丢掉、监控静默死了一个月没人发现。
+  // 备份不含 Webhook（敏感值不另存，v0.20.16），没有密钥就先停用并弹本地通知，别让它空转假跑。
   if (!cfg && backup && backup.cfg && typeof backup.cfg === 'object') {
-    cfg = backup.cfg;
+    cfg = { ...backup.cfg };
+    const noHook = !cfg.webhook;
+    if (noHook) cfg.enabled = false;
     try {
       await chrome.storage.local.set({ pm_config: cfg });
       console.info('[价格监控] pm_config 缺失，已从备份恢复（' + new Date(backup.at || 0).toLocaleString('zh-CN') + '）');
     } catch (e) { /* 恢复失败就当作未配置 */ }
+    if (noHook) {
+      try {
+        await chrome.notifications.create('pm-need-webhook-' + Date.now(), {
+          type: 'basic',
+          iconUrl: 'icons/icon128.png',
+          title: '价格监控需要重新填 Webhook',
+          message: '配置已从备份恢复，但 Webhook 不在备份里，监控已暂停：打开配置页贴回 Webhook 并勾选启用即可。'
+        });
+      } catch (e) { /* ignore */ }
+    }
   }
 
   if (!cfg || !cfg.enabled) return { skipped: '未启用' };
